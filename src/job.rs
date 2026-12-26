@@ -4,6 +4,7 @@ use std::path::Path;
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 enum JobRegisterKind {
     Auto,
     Manual,
@@ -23,6 +24,7 @@ pub struct Job {
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 enum JobTriggerKind {
     Scheduled,
     Manual,
@@ -30,6 +32,7 @@ enum JobTriggerKind {
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 enum JobStatusKind {
     Queued,
     Running,

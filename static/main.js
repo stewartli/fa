@@ -16,16 +16,7 @@ themeToggle.addEventListener("click", () => {
     themeIcon.classList.toggle("moon", !dark);
 });
 
-// 2. nav link
-document.querySelectorAll(".sidebar-link").forEach(link => {
-    link.addEventListener("click", () => {
-        document.querySelector(".sidebar-link.active")
-            ?.classList.remove("active");
-        link.classList.add("active");
-    });
-});
-
-// 3. job form (/static/pages/jobs.html)
+// 2. job form (/static/pages/jobs.html)
 document.addEventListener("submit", async (event) => {
   if (event.target.id !== "register-job-form") return;
   event.preventDefault();
@@ -59,11 +50,12 @@ document.addEventListener("submit", async (event) => {
       throw new Error(result.error || "Registration failed");
     }
 
+    await loadJobs();
     message.textContent = "Job registered successfully.";
     form.reset();
-    form.elements.name.focus();
+    // form.elements.name.focus();
+    form.elements.namedItem("name").focus();
 
-    await loadJobs();
   } catch (error) {
     message.textContent = error.message;
   } finally {
@@ -71,7 +63,7 @@ document.addEventListener("submit", async (event) => {
   }
 });
 
-// 4. job table (from server)
+// 3. job table (from server)
 async function loadJobs() {
   const tbody = document.getElementById("jobs-table-body");
   if (!tbody) return;
@@ -111,16 +103,17 @@ async function loadJobs() {
   } catch (error) {
     tbody.innerHTML = `<tr><td colspan="5">Failed to load jobs.</td></tr>`;
     console.error(error);
+    throw error;
   }
 }
 
 document.addEventListener("click", (event) => {
-  if (event.target.id === "refresh-jobs-button") {
-    loadJobs();
-  }
+    if (event.target.closest("#refresh-jobs-button")) {
+        loadJobs();
+    }
 });
 
-// 5. serve pages partial
+// 4. sidebar link
 async function loadPage(page) {
   const response = await fetch(`/static/pages/${page}.html`);
   if (!response.ok) {
@@ -128,19 +121,33 @@ async function loadPage(page) {
   }
 
   const html = await response.text();
-  document.querySelector("#main-content").innerHTML = html;
+  mainContent.innerHTML = html;
 
   if (page === "jobs") {
-    loadJobs();
+    await loadJobs();
   }
 }
 
-document.querySelectorAll(".sidebar-link").forEach(link => {
-    link.addEventListener("click", async (event) => {
-        event.preventDefault();
-        document.querySelector(".sidebar-link.active") ?.classList.remove("active");
-        link.classList.add("active");
-        await loadPage(link.dataset.page);
-    });
-});
+document.addEventListener("click", async (event) => {
+  const link = event.target.closest(".sidebar-link");
+  if (!link) return;
+  // ignore links that don't have a partial page.
+  const page = link.dataset.page;
+  if (!page) {
+    if (link.getAttribute("href") === "#") {
+      event.preventDefault();
+    }
+    return;
+  }
 
+  event.preventDefault();
+  document.querySelector(".sidebar-link.active") ?.classList.remove("active");
+  link.classList.add("active");
+
+  try {
+    await loadPage(page);
+  } catch (error) {
+    console.error("Page loading failed:", error);
+    mainContent.textContent = "Unable to load page.";
+  }
+});
