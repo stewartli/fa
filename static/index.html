@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="/static/main.css">
+    <title>CA Analytics</title>
+</head>
+
+<body>
+    <div class="dashboard" id="dashboard">
+        <nav>
+            <div class="nav-left">
+                <button class="icon-btn" id="sidebarToggle" aria-label="Toggle sidebar">
+                    ☰
+                </button>
+                <span class="nav-title">CA Analytics</span>
+            </div>
+
+            <div class="nav-right">
+                <a href="#">Home</a>
+                <a href="#">About</a>
+                <a href="#">Login</a>
+                <button class="icon-btn" id="themeToggle" aria-label="Toggle theme">
+                    <span id="themeIcon">🌙</span>
+                </button>
+            </div>
+        </nav>
+
+        <aside>
+            <div class="sidebar-group">
+                <div class="sidebar-title">GENERAL</div>
+                <a href="/" class="sidebar-link active">
+                    <span class="sidebar-icon">⌂</span>
+                    <span class="link-text">Dashboard</span>
+                </a>
+                <a href="/jobs" class="sidebar-link" data-page="jobs">
+                    <span class="sidebar-icon">◷</span>
+                    <span class="link-text">Analytics</span>
+                </a>
+                <a href="#" class="sidebar-link">
+                    <span class="sidebar-icon">▣</span>
+                    <span class="link-text">Projects</span>
+                </a>
+            </div>
+            <hr class="sidebar-divider">
+
+            <div class="sidebar-group">
+                <div class="sidebar-title">MANAGEMENT</div>
+                <a href="#" class="sidebar-link">
+                    <span class="sidebar-icon">♙</span>
+                    <span class="link-text">Users</span>
+                </a>
+                <a href="#" class="sidebar-link">
+                    <span class="sidebar-icon">✉</span>
+                    <span class="link-text">Messages</span>
+                </a>
+                <a href="#" class="sidebar-link">
+                    <span class="sidebar-icon">▤</span>
+                    <span class="link-text">Reports</span>
+                </a>
+            </div>
+            <hr class="sidebar-divider">
+
+            <div class="sidebar-group">
+                <div class="sidebar-title">PREFERENCES</div>
+                <a href="#" class="sidebar-link">
+                    <span class="sidebar-icon">⚙</span>
+                    <span class="link-text">Settings</span>
+                </a>
+                <a href="#" class="sidebar-link">
+                    <span class="sidebar-icon">?</span>
+                    <span class="link-text">Help Center</span>
+                </a>
+            </div>
+        </aside>
+
+        <main id="main-content">
+            <h1>Dashboard</h1>
+            <p class="subtitle">Welcome back! Here's your overview.</p>
+
+            <section class="cards">
+                <div class="card">
+                    <h3>Total Users</h3>
+                    <p>1,250</p>
+                </div>
+                <div class="card">
+                    <h3>Total Revenue</h3>
+                    <p>$8,450</p>
+                </div>
+                <div class="card">
+                    <h3>Active Projects</h3>
+                    <p>24</p>
+                </div>
+            </section>
+
+            <section class="content">
+                <h2>Recent Activity</h2>
+                <p>Your recent activities will appear here.</p>
+            </section>
+        </main>
+
+        <footer>
+            &copy; 2027 CA Aanlytics. All rights reserved.
+        </footer>
+    </div>
+
+    <script type="module" src="/static/main.js"></script>
+</body>
+</html>

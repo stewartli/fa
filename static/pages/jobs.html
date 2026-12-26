@@ -1,0 +1,65 @@
+<section class="jobs-page">
+  <header class="page-header">
+    <h1>Jobs</h1>
+    <p>Register and manage your data-analysis jobs.</p>
+  </header>
+
+  <section class="job-register">
+    <h2>Register a Job</h2>
+
+    <form id="register-job-form">
+      <div class="form-group">
+        <label for="job-name">Job Name</label>
+        <input type="text" id="job-name" name="name" required maxlength="100" placeholder="job name" >
+      </div>
+
+      <div class="form-group">
+        <label for="job-description">Description</label>
+        <textarea id="job-description" name="description" required rows="3" placeholder="describe job" ></textarea>
+      </div>
+
+      <div class="form-group">
+        <label for="job-path">Job Directory</label>
+        <input type="text" id="job-path" name="path" required placeholder="source dir" >
+        <small>
+          The directory must contain either entry.R or entry.py.
+        </small>
+      </div>
+
+      <button type="submit" id="register-job-button">
+        Register Job
+      </button>
+
+      <p id="register-message" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <section class="job-list">
+    <div class="section-header">
+      <h2>Registered Jobs</h2>
+      <button type="button" id="refresh-jobs-button">
+        Refresh
+      </button>
+    </div>
+
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Description</th>
+            <th>Registration</th>
+            <th>In Use</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody id="jobs-table-body">
+          <tr>
+            <td colspan="5">Loading jobs...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</section>
+
