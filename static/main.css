@@ -514,6 +514,81 @@ footer {
   background: var(--hover);
 }
 
+/* Project execution page */
+.project-page {
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.project-page .section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  margin-bottom: 18px;
+}
+
+#run-job-button {
+  padding: 9px 19px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#run-job-button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+#run-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#job-log {
+  min-height: 300px;
+  max-height: 600px;
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#clear-log-button {
+  padding: 8px 15px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.project-open-button {
+  padding: 7px 15px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.project-open-button:hover {
+  background: var(--hover);
+}
+
 /* Mobile */
 @media (max-width: 700px) {
 

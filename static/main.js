@@ -98,19 +98,35 @@ async function loadJobs() {
         tr.appendChild(td);
       }
 
+      // Project column
+      const projectTd = document.createElement("td");
+      const projectButton = document.createElement("button");
+      projectButton.type = "button";
+      projectButton.textContent = "Open";
+      projectButton.dataset.openProject = job.id;
+      projectTd.appendChild(projectButton);
+      tr.appendChild(projectTd);
+
       tbody.appendChild(tr);
     }
   } catch (error) {
-    tbody.innerHTML = `<tr><td colspan="5">Failed to load jobs.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6">Failed to load jobs.</td></tr>`;
     console.error(error);
     throw error;
   }
 }
 
 document.addEventListener("click", (event) => {
-    if (event.target.closest("#refresh-jobs-button")) {
-        loadJobs();
-    }
+  const refreshButton = event.target.closest("#refresh-jobs-button");
+  if (refreshButton) {
+    loadJobs();
+    return;
+  }
+
+  const projectButton = event.target.closest("[data-open-project]");
+  if (projectButton) {
+    openProject(projectButton.dataset.openProject);
+  }
 });
 
 // 4. sidebar link
@@ -151,3 +167,80 @@ document.addEventListener("click", async (event) => {
     mainContent.textContent = "Unable to load page.";
   }
 });
+
+// 5. SSE log 
+const runButton = document.getElementById("run-job-button");
+const log = document.getElementById("job-log");
+const status = document.getElementById("run-status");
+let currentEventSource = null;
+
+async function openProject(jobId) {
+    await loadPage("proj");
+    runButton.dataset.jobId = jobId;
+    log.textContent = "Ready to run.";
+    status.textContent = "Ready";
+}
+
+async function startJob(jobId) {
+    if (currentEventSource) {
+        currentEventSource.close();
+        currentEventSource = null;
+    }
+
+    runButton.disabled = true;
+    log.textContent = "";
+    status.textContent = "Starting job...";
+
+    try {
+        const response = await fetch(`/api/v1/job/${jobId}/run`, {
+            method: "POST"
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || "Unable to start job");
+        }
+        status.textContent = `Running (Run ID: ${result.run_id})`;
+
+        currentEventSource = new EventSource( `/api/v1/runs/${result.run_id}/logs`);
+        currentEventSource.onmessage = (event) => {
+            log.textContent += event.data + "\n";
+            log.scrollTop = log.scrollHeight;
+
+            if (event.data === "Job completed successfully") {
+                status.textContent = "Success";
+                runButton.disabled = false;
+                currentEventSource.close();
+            }
+
+            if (event.data === "Job exited with an error" ||
+                event.data === "Failed to execute job") {
+                status.textContent = "Failed";
+                runButton.disabled = false;
+                currentEventSource.close();
+            }
+        };
+
+        currentEventSource.onerror = () => {
+            status.textContent = "Log connection interrupted.";
+            currentEventSource.close();
+            runButton.disabled = false;
+        };
+    } catch (error) {
+        status.textContent = error.message;
+        runButton.disabled = false;
+    }
+}
+
+document.addEventListener("click", (event) => {
+    if (event.target.closest("#run-job-button")) {
+        const button = event.target.closest("#run-job-button");
+        startJob(button.dataset.jobId);
+    }
+});
+
+document.addEventListener("click", (event) => {
+    if (event.target.closest("#clear-log-button")) {
+        document.getElementById("job-log").textContent = "";
+    }
+});
+
