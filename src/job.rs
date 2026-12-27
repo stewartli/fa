@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Stdio, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, process::Stdio, sync::Arc};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -18,7 +18,7 @@ enum JobRegisterKind {
 pub struct Job {
     id: i64,
     name: String,
-    path: String,
+    pub path: String,
     description: String,
     registered: JobRegisterKind,
     in_use: bool,
@@ -111,6 +111,13 @@ impl Job {
         });
 
         let status = child.wait().await?;
+        if status.success() {
+            match render_report(std::path::Path::new(&self.path)).await {
+                Ok(()) => {}
+                Err(e) => eprintln!("Report rendering failed: {e}"),
+            }
+        }
+
         stdout_task.await.map_err(std::io::Error::other)??;
         stderr_task.await.map_err(std::io::Error::other)??;
         Ok(status)
@@ -129,6 +136,43 @@ async fn write_log(
     file.flush().await?;
 
     let _ = tx.send(msg.to_string());
+    Ok(())
+}
+
+async fn render_report(dir: &std::path::Path) -> std::io::Result<()> {
+    let report = dir.join("report.qmd");
+    if !tokio::fs::try_exists(&report).await? {
+        return Ok(());
+    }
+
+    let mut cmd = tokio::process::Command::new("quarto");
+    cmd.arg("render")
+        .arg("report.qmd")
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.as_std_mut().creation_flags(0x08000000);
+    }
+
+    let output = cmd.output().await?;
+    if !output.stdout.is_empty() {
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "Quarto rendering failed: {}",
+            output.status
+        )));
+    }
+
     Ok(())
 }
 
@@ -199,6 +243,114 @@ impl NewJob {
         }
         Ok(true)
     }
+}
+
+pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) -> sqlx::Result<()> {
+    if !jobs_dir.is_dir() {
+        return Err(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "FA_JOBS_DIR does not exist or is not a directory",
+        )));
+    }
+
+    // possible job in env
+    let mut discovered = vec![];
+    let mut entries = tokio::fs::read_dir(jobs_dir)
+        .await
+        .map_err(sqlx::Error::Io)?;
+
+    while let Some(entry) = entries.next_entry().await.map_err(sqlx::Error::Io)? {
+        if !entry.file_type().await.map_err(sqlx::Error::Io)?.is_dir() {
+            continue;
+        }
+
+        let path = tokio::fs::canonicalize(entry.path())
+            .await
+            .map_err(sqlx::Error::Io)?;
+
+        let has_r = path.join("entry.R").is_file();
+        let has_python = path.join("entry.py").is_file();
+        if has_r == has_python {
+            continue;
+        }
+
+        let Some(name) = path.file_name().and_then(|x| x.to_str()) else {
+            continue;
+        };
+
+        let name = name.to_string();
+        let path = path.to_string_lossy().into_owned();
+        discovered.push((name.clone(), name, path));
+    }
+
+    // conflict registered jobs
+    let mut tx = db.begin().await?;
+    let existing: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT id, name, path, registered FROM jobs")
+            .fetch_all(&mut *tx)
+            .await?;
+
+    let mut db_names: HashSet<String> = existing.iter().map(|x| x.1.clone()).collect();
+    let mut db_paths: HashSet<String> = existing.iter().map(|x| x.2.clone()).collect();
+
+    let existing_pairs: HashSet<(String, String)> = existing
+        .iter()
+        .map(|x| (x.1.clone(), x.2.clone()))
+        .collect();
+    let discovered_pairs: HashSet<(String, String)> = discovered
+        .iter()
+        .map(|(name, _, path)| (name.clone(), path.clone()))
+        .collect();
+
+    let new_candidates: HashSet<(String, String)> = discovered_pairs
+        .difference(&existing_pairs)
+        .cloned()
+        .collect();
+
+    // refresh db
+    for (id, name, path, registered) in &existing {
+        if registered == "auto" {
+            let in_use = discovered_pairs.contains(&(name.clone(), path.clone()));
+            sqlx::query(
+                "UPDATE jobs
+             SET in_use = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND in_use != ?",
+            )
+            .bind(in_use)
+            .bind(id)
+            .bind(in_use)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    // register new jobs
+    for (name, description, path) in discovered {
+        if !new_candidates.contains(&(name.clone(), path.clone())) {
+            continue;
+        }
+        if db_names.contains(&name) || db_paths.contains(&path) {
+            println!("Job '{name}' is already registered or conflicts");
+            continue;
+        }
+
+        sqlx::query(
+            "INSERT INTO jobs
+             (name, description, path, registered, in_use)
+             VALUES (?, ?, ?, 'auto', 1)",
+        )
+        .bind(&name)
+        .bind(&description)
+        .bind(&path)
+        .execute(&mut *tx)
+        .await?;
+
+        db_names.insert(name);
+        db_paths.insert(path);
+    }
+
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn get_jobs(db: &sqlx::SqlitePool) -> sqlx::Result<Vec<Job>> {

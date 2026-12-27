@@ -107,6 +107,14 @@ async function loadJobs() {
       projectTd.appendChild(projectButton);
       tr.appendChild(projectTd);
 
+      // shiny column 
+      const td = document.createElement("td");
+      const button = document.createElement("button");
+      button.textContent = "Open Dashboard";
+      button.addEventListener("click", () => openDashboard(job.id));
+      td.appendChild(button);
+      tr.appendChild(td);
+
       tbody.appendChild(tr);
     }
   } catch (error) {
@@ -244,3 +252,26 @@ document.addEventListener("click", (event) => {
     }
 });
 
+// 6. shiny app 
+async function openDashboard(jobId) {
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+        alert("Please allow popups for FA.");
+        return;
+    }
+
+    try {
+        const response = await fetch(`/api/v1/job/${jobId}/dashboard`, {
+            method: "POST"
+        });
+        if (!response.ok) {
+            throw new Error(await response.text());
+        }
+
+        const result = await response.json();
+        tab.location.href = result.url;
+    } catch (error) {
+        tab.close();
+        alert(`Unable to open dashboard: ${error.message}`);
+    }
+}

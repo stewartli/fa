@@ -2,8 +2,9 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     path::PathBuf,
+    process::Stdio,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -17,16 +18,28 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::stream;
-use tokio::sync::{Mutex, broadcast};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    process::{Child, Command},
+    sync::{Mutex, broadcast},
+    time::sleep,
+};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::{db, job};
 
 pub async fn start_server() -> std::io::Result<()> {
     let db = db::init_db().await.map_err(std::io::Error::other)?;
+
+    let jobs_dir = std::env::var("FA_JOBS_DIR").map_err(std::io::Error::other)?;
+    job::discover_jobs(&db, std::path::Path::new(&jobs_dir))
+        .await
+        .map_err(std::io::Error::other)?;
+
     let app_state = AppState {
         db,
         runs: Arc::new(Mutex::new(HashMap::new())),
+        dashboards: Arc::new(Mutex::new(HashMap::new())),
     };
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
@@ -35,6 +48,7 @@ pub async fn start_server() -> std::io::Result<()> {
         .route("/health", get(async || "running ok"))
         .route("/api/v1/job", get(list_jobs).post(register_job))
         .route("/api/v1/job/{id}/run", post(run_job))
+        .route("/api/v1/job/{id}/dashboard", post(open_dashboard))
         .route("/api/v1/runs/{id}/logs", get(stream_logs))
         .route("/api/v1/runs/{id}/log", get(get_run_log))
         .route_service("/", ServeFile::new("static/index.html"))
@@ -52,10 +66,16 @@ pub async fn start_server() -> std::io::Result<()> {
     Ok(())
 }
 
+pub struct DashboardProcess {
+    pub port: u16,
+    pub child: Child,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::SqlitePool,
     pub runs: Arc<Mutex<HashMap<i64, broadcast::Sender<String>>>>,
+    pub dashboards: Arc<Mutex<HashMap<i64, DashboardProcess>>>,
 }
 
 impl FromRef<AppState> for sqlx::SqlitePool {
@@ -247,4 +267,124 @@ async fn get_run_log(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
         Ok(x) => (StatusCode::OK, x),
         Err(_) => (StatusCode::NOT_FOUND, String::from("Fail to read log")),
     }
+}
+
+async fn open_dashboard(
+    State(state): State<AppState>,
+    Path(job_id): Path<i64>,
+) -> impl IntoResponse {
+    let njob = match job::get_job(&state.db, job_id).await {
+        Ok(Some(x)) => x,
+        Ok(None) => {
+            return (StatusCode::NOT_FOUND, String::from("Job not found"));
+        }
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
+
+    // FIXME: add app.py here
+    let app_file = PathBuf::from(&njob.path).join("app.R");
+    if !app_file.is_file() {
+        return (StatusCode::NOT_FOUND, String::from("This job has no app.R"));
+    }
+
+    let mut dashboards = state.dashboards.lock().await;
+    let running = match dashboards.get_mut(&job_id) {
+        Some(x) => matches!(x.child.try_wait(), Ok(None)),
+        None => false,
+    };
+
+    if running {
+        let port = dashboards[&job_id].port;
+        return (
+            StatusCode::OK,
+            serde_json::json!({
+                "url": format!("http://127.0.0.1:{port}")
+            })
+            .to_string(),
+        );
+    }
+
+    dashboards.remove(&job_id);
+    let port = match available_port().await {
+        Ok(x) => x,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
+
+    let r_expr = format!(
+        "shiny::runApp(appDir = {}, host = '127.0.0.1', port = {port}, launch.browser = FALSE)",
+        r_string(&njob.path)
+    );
+
+    let mut cmd = Command::new("Rscript");
+    cmd.arg("-e")
+        .arg(r_expr)
+        .current_dir(&njob.path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.as_std_mut().creation_flags(0x08000000);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(x) => x,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
+
+    // wait until Shiny starts accepting connections
+    let mut ready = false;
+    for _ in 0..100 {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Err(_) => break,
+            Ok(None) => {}
+        }
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            ready = true;
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    if !ready {
+        let _ = child.kill().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from("Shiny dashboard failed to start"),
+        );
+    }
+    dashboards.insert(job_id, DashboardProcess { port, child });
+
+    (
+        StatusCode::OK,
+        serde_json::json!({
+            "url": format!("http://127.0.0.1:{port}")
+        })
+        .to_string(),
+    )
+}
+
+async fn available_port() -> std::io::Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    Ok(port)
+}
+
+fn r_string(x: &str) -> String {
+    let escaped = x
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    format!("\"{escaped}\"")
 }
