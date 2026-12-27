@@ -1,10 +1,4 @@
-#![allow(unused)]
-
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::Arc,
-};
+use std::{path::PathBuf, process::Stdio, sync::Arc};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -12,7 +6,7 @@ use tokio::{
     sync::{Mutex, broadcast},
 };
 
-#[derive(Clone, serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 enum JobRegisterKind {
@@ -20,7 +14,7 @@ enum JobRegisterKind {
     Manual,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+#[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct Job {
     id: i64,
     name: String,
@@ -34,7 +28,7 @@ pub struct Job {
 
 impl Job {
     pub fn build_command(&self) -> std::io::Result<Command> {
-        let dir = Path::new(&self.path);
+        let dir = std::path::Path::new(&self.path);
         let r_script = dir.join("entry.R");
         let py_script = dir.join("entry.py");
 
@@ -52,7 +46,7 @@ impl Job {
             _ => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "Job must contain exactly one of entry.R or entry.py",
+                    "Job dir must contain exactly one of entry.R or entry.py",
                 ));
             }
         };
@@ -76,7 +70,7 @@ impl Job {
         tx: broadcast::Sender<String>,
         log_path: PathBuf,
     ) -> std::io::Result<std::process::ExitStatus> {
-        // logfile setup
+        // log file
         if let Some(parent) = log_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -96,7 +90,6 @@ impl Job {
 
         let stdout_log = Arc::clone(&log);
         let stdout_tx = tx.clone();
-
         let stdout_task = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             while let Some(x) = reader.next_line().await? {
@@ -108,7 +101,6 @@ impl Job {
 
         let stderr_log = Arc::clone(&log);
         let stderr_tx = tx;
-
         let stderr_task = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             while let Some(x) = reader.next_line().await? {
@@ -143,7 +135,7 @@ async fn write_log(
 #[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
-enum JobTriggerKind {
+pub enum JobTriggerKind {
     Scheduled,
     Manual,
 }
@@ -151,7 +143,7 @@ enum JobTriggerKind {
 #[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
-enum JobStatusKind {
+pub enum JobStatusKind {
     Queued,
     Running,
     Success,
@@ -160,15 +152,15 @@ enum JobStatusKind {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
-struct JobRun {
-    id: i64,
-    job_id: i64,
-    trigger: JobTriggerKind,
-    status: JobStatusKind,
-    log_path: Option<String>,
-    started_at: Option<i64>,
-    finished_at: Option<i64>,
-    duration_ms: Option<i64>,
+pub struct JobRun {
+    pub id: i64,
+    pub job_id: i64,
+    pub trigger: JobTriggerKind,
+    pub status: JobStatusKind,
+    pub log_path: Option<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -187,7 +179,7 @@ impl NewJob {
             return Err(String::from("Name, path, and description are required"));
         }
 
-        let source_path = Path::new(path);
+        let source_path = std::path::Path::new(path);
         if !source_path.is_absolute() {
             return Err(String::from("Job path must be an absolute path"));
         }
@@ -202,7 +194,7 @@ impl NewJob {
         let has_python = canonical_path.join("entry.py").is_file();
         if has_r == has_python {
             return Err(String::from(
-                "Job dir must contain exactly one of entry.R/.py",
+                "Job dir must contain exactly one of entry.R or entry.py",
             ));
         }
         Ok(true)
@@ -210,8 +202,15 @@ impl NewJob {
 }
 
 pub async fn get_jobs(db: &sqlx::SqlitePool) -> sqlx::Result<Vec<Job>> {
-    sqlx::query_as::<_, Job>(r#"SELECT * FROM jobs ORDER BY name"#)
+    sqlx::query_as(r#"SELECT * FROM jobs ORDER BY name"#)
         .fetch_all(db)
+        .await
+}
+
+pub async fn get_job(db: &sqlx::SqlitePool, job_id: i64) -> sqlx::Result<Option<Job>> {
+    sqlx::query_as("SELECT * FROM jobs WHERE id = ?")
+        .bind(job_id)
+        .fetch_optional(db)
         .await
 }
 
@@ -221,16 +220,65 @@ pub async fn put_job(
     path: &str,
     description: &str,
 ) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
-        r#"
-        INSERT INTO jobs (name, path, description, registered, in_use)
-        VALUES (?1, ?2, ?3, 'manual', 1)
-        RETURNING id 
-        "#,
-    )
+    sqlx::query_scalar(r#"INSERT INTO jobs (name, path, description, registered, in_use) VALUES (?1, ?2, ?3, 'manual', 1) RETURNING id"#)
     .bind(name)
     .bind(path)
     .bind(description)
     .fetch_one(db)
     .await
+}
+
+pub async fn put_run(db: &sqlx::SqlitePool, job_id: i64) -> sqlx::Result<(i64, String)> {
+    let run_id = sqlx::query_scalar(r#"INSERT INTO jobruns (job_id, "trigger", status) VALUES (?, 'manual', 'queued') RETURNING id"#)
+    .bind(job_id)
+    .fetch_one(db)
+    .await?;
+
+    let log_path = format!("logs/jobrun-{run_id}.log");
+    sqlx::query("UPDATE jobruns SET log_path = ? WHERE id = ?")
+        .bind(&log_path)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok((run_id, log_path))
+}
+
+pub async fn start_run(db: &sqlx::SqlitePool, run_id: i64, started_at: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE jobruns SET status = 'running', started_at = ? WHERE id = ?")
+        .bind(started_at)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn finish_run(
+    db: &sqlx::SqlitePool,
+    run_id: i64,
+    status: &str,
+    finished_at: i64,
+    started_at: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(r#"UPDATE jobruns SET status = ?, finished_at = ?, duration_ms = ? WHERE id = ?"#)
+        .bind(status)
+        .bind(finished_at)
+        .bind(finished_at - started_at)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn status_run(db: &sqlx::SqlitePool, run_id: i64) -> sqlx::Result<Option<JobRun>> {
+    sqlx::query_as("SELECT status, log_path FROM jobruns WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(db)
+        .await
+}
+
+pub async fn log_run(db: &sqlx::SqlitePool, run_id: i64) -> sqlx::Result<Option<Option<String>>> {
+    sqlx::query_scalar("SELECT log_path FROM jobruns WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(db)
+        .await
 }

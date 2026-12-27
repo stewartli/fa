@@ -64,15 +64,12 @@ impl FromRef<AppState> for sqlx::SqlitePool {
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
-}
-
 async fn list_jobs(State(db): State<sqlx::SqlitePool>) -> impl IntoResponse {
-    Json(job::get_jobs(&db).await.unwrap())
+    if let Ok(res) = job::get_jobs(&db).await {
+        Json(res)
+    } else {
+        Json(vec![])
+    }
 }
 
 async fn register_job(
@@ -91,21 +88,20 @@ async fn register_job(
 
     let id = job::put_job(&db, &name, &path, &description)
         .await
-        .map_err(|error| {
-            if error
+        .map_err(|e| match e {
+            x if x
                 .as_database_error()
-                .is_some_and(|e| e.is_unique_violation())
+                .is_some_and(|y| y.is_unique_violation()) =>
             {
                 (
                     StatusCode::CONFLICT,
                     String::from("Job is already registered"),
                 )
-            } else {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    String::from("Failed to register job"),
-                )
             }
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                String::from("Failed to register job"),
+            ),
         })
         .unwrap();
 
@@ -115,57 +111,32 @@ async fn register_job(
     )
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
 async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl IntoResponse {
-    // db jobs
-    let job = match sqlx::query_as::<_, job::Job>("SELECT * FROM jobs WHERE id = ?")
-        .bind(job_id)
-        .fetch_optional(&state.db)
-        .await
-    {
-        Ok(Some(job)) => job,
+    // job_id in jobs db table
+    let njob = match job::get_job(&state.db, job_id).await {
+        Ok(Some(x)) => x,
         Ok(None) => {
             return (StatusCode::NOT_FOUND, String::from("Job not found"));
         }
-        Err(error) => {
-            eprintln!("{error}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                String::from("Server error"),
-            );
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
     };
 
-    // db jobruns
-    let run_id = match sqlx::query_scalar::<_, i64>(
-        r#"
-        INSERT INTO jobruns (job_id, "trigger", status)
-        VALUES (?, 'manual', 'queued')
-        RETURNING id
-        "#,
-    )
-    .bind(job_id)
-    .fetch_one(&state.db)
-    .await
-    {
-        Ok(id) => id,
-        Err(error) => {
-            eprintln!("{error}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                String::from("Fail to update db"),
-            );
+    // run_id in jobruns db table
+    let (run_id, log_path) = match job::put_run(&state.db, job_id).await {
+        Ok(x) => x,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
     };
-
-    let log_path = format!("logs/jobrun-{run_id}.log");
-    if let Err(e) = sqlx::query("UPDATE jobruns SET log_path = ? WHERE id = ?")
-        .bind(&log_path)
-        .bind(run_id)
-        .execute(&state.db)
-        .await
-    {
-        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
 
     // broadcast
     let (tx, _) = broadcast::channel::<String>(256);
@@ -175,39 +146,19 @@ async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl
     let runs = Arc::clone(&state.runs);
     let path = PathBuf::from(&log_path);
 
-    let job_for_task = job.clone();
-
     tokio::spawn(async move {
         let started_at = now_ms();
-        let _ = sqlx::query("UPDATE jobruns SET status = 'running', started_at = ? WHERE id = ?")
-            .bind(started_at)
-            .bind(run_id)
-            .execute(&db)
-            .await;
-
-        let res = job_for_task.run(tx.clone(), path).await;
+        let _ = job::start_run(&db, run_id, started_at).await;
+        let res = njob.run(tx.clone(), path).await;
         let finished_at = now_ms();
 
         let (status, msg) = match res {
-            Ok(exit_status) if exit_status.success() => ("success", "Job completed successfully"),
+            Ok(x) if x.success() => ("success", "Job completed successfully"),
             Ok(_) => ("failed", "Job exited with an error"),
             Err(_) => ("failed", "Failed to execute job"),
         };
 
-        let _ = sqlx::query(
-            r#"
-            UPDATE jobruns
-            SET status = ?, finished_at = ?, duration_ms = ?
-            WHERE id = ?
-            "#,
-        )
-        .bind(status)
-        .bind(finished_at)
-        .bind(finished_at - started_at)
-        .bind(run_id)
-        .execute(&db)
-        .await;
-
+        let _ = job::finish_run(&db, run_id, status, finished_at, started_at).await;
         let _ = tx.send(msg.to_string());
         runs.lock().await.remove(&run_id);
     });
@@ -224,22 +175,15 @@ async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl
 }
 
 async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> impl IntoResponse {
-    // job completed before axum sse connects to browser
-    // tx.subscribe for running jobs
+    // tx.subscribe (running jobs) to avoid (job completed before axum sse connects browser)
     let rx = {
         let runs = state.runs.lock().await;
         runs.get(&run_id).map(|tx| tx.subscribe())
     };
 
-    // check job status in db
-    let res = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT status, log_path FROM jobruns WHERE id = ?",
-    )
-    .bind(run_id)
-    .fetch_optional(&state.db)
-    .await;
-
-    let (status, log_path) = match res {
+    let job::JobRun {
+        status, log_path, ..
+    } = match job::status_run(&state.db, run_id).await {
         Ok(Some(x)) => x,
         Ok(None) => {
             return (StatusCode::NOT_FOUND, String::from("No such job")).into_response();
@@ -250,7 +194,10 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
     };
 
     // serve logfile if job finished
-    if status == "success" || status == "failed" || status == "cancelled" {
+    if matches!(
+        status,
+        job::JobStatusKind::Success | job::JobStatusKind::Failed | job::JobStatusKind::Cancelled
+    ) {
         let Some(path) = log_path else {
             return (StatusCode::NOT_FOUND, String::from("No log path")).into_response();
         };
@@ -262,9 +209,6 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
             }
         };
 
-        /*
-        let events = stream::iter(vec![Ok::<Event, Infallible>( Event::default().event("log").data(contents),)]);
-        */
         let events = stream::iter(vec![Ok::<Event, Infallible>(
             Event::default().data(contents),
         )]);
@@ -276,12 +220,12 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
         return (StatusCode::NOT_FOUND, String::from("No active job stream")).into_response();
     };
 
-    let events = stream::unfold(rx, |mut rx| async move {
-        match rx.recv().await {
-            Ok(msg) => Some((Ok::<Event, Infallible>(Event::default().data(msg)), rx)),
-            Err(broadcast::error::RecvError::Lagged(count)) => Some((
-                Ok(Event::default().comment(format!("Skipped {count} messages"))),
-                rx,
+    let events = stream::unfold(rx, |mut r| async move {
+        match r.recv().await {
+            Ok(msg) => Some((Ok::<Event, Infallible>(Event::default().data(msg)), r)),
+            Err(broadcast::error::RecvError::Lagged(x)) => Some((
+                Ok(Event::default().comment(format!("Skipped {x} messages"))),
+                r,
             )),
             Err(broadcast::error::RecvError::Closed) => None,
         }
@@ -293,13 +237,7 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
 }
 
 async fn get_run_log(State(state): State<AppState>, Path(run_id): Path<i64>) -> impl IntoResponse {
-    let log_path =
-        sqlx::query_scalar::<_, Option<String>>("SELECT log_path FROM jobruns WHERE id = ?")
-            .bind(run_id)
-            .fetch_optional(&state.db)
-            .await;
-
-    let log_path = match log_path {
+    let log_path = match job::log_run(&state.db, run_id).await {
         Ok(Some(Some(x))) => x,
         Ok(_) => return (StatusCode::NOT_FOUND, String::from("No such job")),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
