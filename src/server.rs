@@ -21,7 +21,7 @@ use futures_util::stream;
 use tokio::{
     net::{TcpListener, TcpStream},
     process::{Child, Command},
-    sync::{Mutex, broadcast},
+    sync::{Mutex, MutexGuard, broadcast},
     time::sleep,
 };
 use tower_http::services::{ServeDir, ServeFile};
@@ -31,7 +31,7 @@ use crate::{db, job};
 pub async fn start_server() -> std::io::Result<()> {
     let db = db::init_db().await.map_err(std::io::Error::other)?;
 
-    let jobs_dir = std::env::var("FA_JOBS_DIR").map_err(std::io::Error::other)?;
+    let jobs_dir = std::env::var("FA_JOB_DIR").map_err(std::io::Error::other)?;
     job::discover_jobs(&db, std::path::Path::new(&jobs_dir))
         .await
         .map_err(std::io::Error::other)?;
@@ -139,26 +139,33 @@ fn now_ms() -> i64 {
 }
 
 async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl IntoResponse {
-    // job_id in jobs db table
     let njob = match job::get_job(&state.db, job_id).await {
         Ok(Some(x)) => x,
         Ok(None) => {
-            return (StatusCode::NOT_FOUND, String::from("Job not found"));
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "Job not found"})),
+            );
         }
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            );
         }
     };
 
-    // run_id in jobruns db table
     let (run_id, log_path) = match job::put_run(&state.db, job_id).await {
         Ok(x) => x,
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            );
         }
     };
 
-    // broadcast
+    // broadcast, sse, js EventSource
     let (tx, _) = broadcast::channel::<String>(256);
     state.runs.lock().await.insert(run_id, tx.clone());
 
@@ -185,12 +192,11 @@ async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl
 
     (
         StatusCode::ACCEPTED,
-        serde_json::json!({
+        Json(serde_json::json!({
             "run_id": run_id,
             "log_path": log_path,
             "status": "queued"
-        })
-        .to_string(),
+        })),
     )
 }
 
@@ -213,7 +219,7 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
         }
     };
 
-    // serve logfile if job finished
+    // serve logfile if job done
     if matches!(
         status,
         job::JobStatusKind::Success | job::JobStatusKind::Failed | job::JobStatusKind::Cancelled
@@ -232,6 +238,7 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
         let events = stream::iter(vec![Ok::<Event, Infallible>(
             Event::default().data(contents),
         )]);
+
         return Sse::new(events).into_response();
     }
 
@@ -256,8 +263,11 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
         .into_response()
 }
 
-async fn get_run_log(State(state): State<AppState>, Path(run_id): Path<i64>) -> impl IntoResponse {
-    let log_path = match job::log_run(&state.db, run_id).await {
+async fn get_run_log(
+    State(db): State<sqlx::SqlitePool>,
+    Path(run_id): Path<i64>,
+) -> impl IntoResponse {
+    let log_path = match job::log_run(&db, run_id).await {
         Ok(Some(Some(x))) => x,
         Ok(_) => return (StatusCode::NOT_FOUND, String::from("No such job")),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -276,53 +286,107 @@ async fn open_dashboard(
     let njob = match job::get_job(&state.db, job_id).await {
         Ok(Some(x)) => x,
         Ok(None) => {
-            return (StatusCode::NOT_FOUND, String::from("Job not found"));
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "Job not found"})),
+            );
         }
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            );
         }
     };
 
-    // FIXME: add app.py here
-    let app_file = PathBuf::from(&njob.path).join("app.R");
-    if !app_file.is_file() {
-        return (StatusCode::NOT_FOUND, String::from("This job has no app.R"));
-    }
+    let app_files: Vec<PathBuf> = crate::MAIN_FILES
+        .iter()
+        .filter(|&&x| x == "app.R" || x == "app.py")
+        .map(|name| PathBuf::from(&njob.path).join(name))
+        .filter(|x| x.is_file())
+        .collect();
 
-    let mut dashboards = state.dashboards.lock().await;
-    let running = match dashboards.get_mut(&job_id) {
-        Some(x) => matches!(x.child.try_wait(), Ok(None)),
-        None => false,
+    let app_file = match app_files.as_slice() {
+        [] => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "No app dashboard found"})),
+            );
+        }
+        [x] => x,
+        _ => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "Only one of app.R or app.py is required."
+                })),
+            );
+        }
     };
 
-    if running {
-        let port = dashboards[&job_id].port;
-        return (
-            StatusCode::OK,
-            serde_json::json!({
-                "url": format!("http://127.0.0.1:{port}")
-            })
-            .to_string(),
-        );
+    // existing running shiny app
+    let mut dashboards = state.dashboards.lock().await;
+    if let Some(x) = dashboards.get_mut(&job_id) {
+        match x.child.try_wait() {
+            Ok(None) => {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "url": format!("http://127.0.0.1:{}", x.port)
+                    })),
+                );
+            }
+            _ => {
+                dashboards.remove(&job_id);
+            }
+        }
     }
 
-    dashboards.remove(&job_id);
+    // spawn a new shiny app
+    spawn_shiny(njob, job_id, app_file, dashboards).await
+}
+
+async fn spawn_shiny(
+    njob: job::Job,
+    job_id: i64,
+    app_file: &std::path::Path,
+    mut dashboards: MutexGuard<'_, HashMap<i64, DashboardProcess>>,
+) -> (StatusCode, Json<serde_json::Value>) {
     let port = match available_port().await {
         Ok(x) => x,
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            );
         }
     };
 
-    let r_expr = format!(
-        "shiny::runApp(appDir = {}, host = '127.0.0.1', port = {port}, launch.browser = FALSE)",
-        r_string(&njob.path)
-    );
+    let mut cmd = if app_file.extension().is_some_and(|x| x == "R") {
+        let r_expr = format!(
+            "shiny::runApp(appDir = {}, host = '127.0.0.1', port = {port}, launch.browser = FALSE)",
+            r_string(&njob.path)
+        );
 
-    let mut cmd = Command::new("Rscript");
-    cmd.arg("-e")
-        .arg(r_expr)
-        .current_dir(&njob.path)
+        let mut cmd = Command::new("Rscript");
+        cmd.arg("-e").arg(r_expr);
+        cmd
+    } else {
+        let mut cmd = Command::new("python3");
+        cmd.args([
+            "-m",
+            "shiny",
+            "run",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "app.py",
+        ]);
+        cmd
+    };
+
+    cmd.current_dir(&njob.path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -336,11 +400,14 @@ async fn open_dashboard(
     let mut child = match cmd.spawn() {
         Ok(x) => x,
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            );
         }
     };
 
-    // wait until Shiny starts accepting connections
+    // wait until shiny starts accepting connections
     let mut ready = false;
     for _ in 0..100 {
         match child.try_wait() {
@@ -359,17 +426,19 @@ async fn open_dashboard(
         let _ = child.kill().await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            String::from("Shiny dashboard failed to start"),
+            Json(serde_json::json!({
+                "error": "Shiny dashboard failed to start"
+            })),
         );
     }
+
     dashboards.insert(job_id, DashboardProcess { port, child });
 
     (
         StatusCode::OK,
-        serde_json::json!({
+        Json(serde_json::json!({
             "url": format!("http://127.0.0.1:{port}")
-        })
-        .to_string(),
+        })),
     )
 }
 

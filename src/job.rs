@@ -234,15 +234,19 @@ impl NewJob {
             return Err(String::from("Job path must be a directory"));
         }
 
-        let has_r = canonical_path.join("entry.R").is_file();
-        let has_python = canonical_path.join("entry.py").is_file();
-        if has_r == has_python {
+        if has_entry_file(&canonical_path) {
             return Err(String::from(
                 "Job dir must contain exactly one of entry.R or entry.py",
             ));
         }
         Ok(true)
     }
+}
+
+fn has_entry_file(x: &std::path::Path) -> bool {
+    let has_r = x.join("entry.R").is_file();
+    let has_python = x.join("entry.py").is_file();
+    has_r == has_python
 }
 
 pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) -> sqlx::Result<()> {
@@ -268,9 +272,7 @@ pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) ->
             .await
             .map_err(sqlx::Error::Io)?;
 
-        let has_r = path.join("entry.R").is_file();
-        let has_python = path.join("entry.py").is_file();
-        if has_r == has_python {
+        if has_entry_file(&path) {
             continue;
         }
 
@@ -280,7 +282,8 @@ pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) ->
 
         let name = name.to_string();
         let path = path.to_string_lossy().into_owned();
-        discovered.push((name.clone(), name, path));
+        let description = name.clone();
+        discovered.push((name, description, path));
     }
 
     // conflict registered jobs
@@ -392,6 +395,7 @@ pub async fn put_run(db: &sqlx::SqlitePool, job_id: i64) -> sqlx::Result<(i64, S
         .bind(run_id)
         .execute(db)
         .await?;
+
     Ok((run_id, log_path))
 }
 
