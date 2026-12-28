@@ -20,7 +20,7 @@ use axum::{
 use futures_util::stream;
 use tokio::{
     net::{TcpListener, TcpStream},
-    process::{Child, Command},
+    process::Child,
     sync::{Mutex, MutexGuard, broadcast},
     time::sleep,
 };
@@ -31,8 +31,11 @@ use crate::{db, job};
 pub async fn start_server() -> std::io::Result<()> {
     let db = db::init_db().await.map_err(std::io::Error::other)?;
 
-    let jobs_dir = std::env::var("FA_JOB_DIR").map_err(std::io::Error::other)?;
-    job::discover_jobs(&db, std::path::Path::new(&jobs_dir))
+    let jobs_dir = std::env::var(crate::FA_ENV)
+        .map(PathBuf::from)
+        .map_err(std::io::Error::other)?;
+
+    job::discover_jobs(&db, &jobs_dir)
         .await
         .map_err(std::io::Error::other)?;
 
@@ -165,7 +168,7 @@ async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl
         }
     };
 
-    // broadcast, sse, js EventSource
+    // binary, broadcast, sse, js EventSource
     let (tx, _) = broadcast::channel::<String>(256);
     state.runs.lock().await.insert(run_id, tx.clone());
 
@@ -362,17 +365,14 @@ async fn spawn_shiny(
         }
     };
 
-    let mut cmd = if app_file.extension().is_some_and(|x| x == "R") {
+    let mut cmd = crate::get_cmd(app_file);
+    if app_file.extension().is_some_and(|x| x == "R") {
         let r_expr = format!(
             "shiny::runApp(appDir = {}, host = '127.0.0.1', port = {port}, launch.browser = FALSE)",
             r_string(&njob.path)
         );
-
-        let mut cmd = Command::new("Rscript");
         cmd.arg("-e").arg(r_expr);
-        cmd
     } else {
-        let mut cmd = Command::new("python3");
         cmd.args([
             "-m",
             "shiny",
@@ -383,19 +383,12 @@ async fn spawn_shiny(
             &port.to_string(),
             "app.py",
         ]);
-        cmd
     };
 
     cmd.current_dir(&njob.path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.as_std_mut().creation_flags(0x08000000);
-    }
 
     let mut child = match cmd.spawn() {
         Ok(x) => x,

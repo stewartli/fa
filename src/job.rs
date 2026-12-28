@@ -27,40 +27,32 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn build_command(&self) -> std::io::Result<Command> {
+    pub fn build_cmd(&self) -> std::io::Result<Command> {
         let dir = std::path::Path::new(&self.path);
-        let r_script = dir.join("entry.R");
-        let py_script = dir.join("entry.py");
+        if crate::invalid_entry_file(dir) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Job dir must contain exactly one of entry.R or entry.py",
+            ));
+        }
 
-        let mut cmd = match (r_script.is_file(), py_script.is_file()) {
-            (true, false) => {
-                let mut cmd = Command::new("Rscript");
-                cmd.arg("--vanilla").arg(r_script);
-                cmd
-            }
-            (false, true) => {
-                let mut cmd = Command::new("python");
-                cmd.arg(py_script);
-                cmd
-            }
-            _ => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "Job dir must contain exactly one of entry.R or entry.py",
-                ));
-            }
+        let file = if dir.join("entry.R").is_file() {
+            dir.join("entry.R")
+        } else {
+            dir.join("entry.py")
         };
+
+        let mut cmd = crate::get_cmd(&file);
+        if file.extension().is_some_and(|x| x == "R") {
+            cmd.arg("--vanilla").arg(&file);
+        } else {
+            cmd.arg(&file);
+        }
 
         cmd.current_dir(dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.as_std_mut().creation_flags(0x08000000);
-        }
 
         Ok(cmd)
     }
@@ -70,9 +62,8 @@ impl Job {
         tx: broadcast::Sender<String>,
         log_path: PathBuf,
     ) -> std::io::Result<std::process::ExitStatus> {
-        // log file
-        if let Some(parent) = log_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+        if let Some(x) = log_path.parent() {
+            tokio::fs::create_dir_all(x).await?;
         }
 
         let log = tokio::fs::OpenOptions::new()
@@ -80,11 +71,11 @@ impl Job {
             .append(true)
             .open(&log_path)
             .await?;
-
+        // stdout and stderr write to log file
         let log = Arc::new(Mutex::new(log));
 
         // child
-        let mut child = self.build_command()?.spawn()?;
+        let mut child = self.build_cmd()?.spawn()?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
 
@@ -140,24 +131,19 @@ async fn write_log(
 }
 
 async fn render_report(dir: &std::path::Path) -> std::io::Result<()> {
-    let report = dir.join("report.qmd");
+    let report_name = "report.qmd";
+    let report = dir.join(report_name);
     if !tokio::fs::try_exists(&report).await? {
         return Ok(());
     }
 
-    let mut cmd = tokio::process::Command::new("quarto");
+    let mut cmd = crate::get_cmd(&report);
     cmd.arg("render")
-        .arg("report.qmd")
+        .arg(report_name)
         .current_dir(dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.as_std_mut().creation_flags(0x08000000);
-    }
 
     let output = cmd.output().await?;
     if !output.stdout.is_empty() {
@@ -234,7 +220,7 @@ impl NewJob {
             return Err(String::from("Job path must be a directory"));
         }
 
-        if has_entry_file(&canonical_path) {
+        if crate::invalid_entry_file(&canonical_path) {
             return Err(String::from(
                 "Job dir must contain exactly one of entry.R or entry.py",
             ));
@@ -243,36 +229,24 @@ impl NewJob {
     }
 }
 
-fn has_entry_file(x: &std::path::Path) -> bool {
-    let has_r = x.join("entry.R").is_file();
-    let has_python = x.join("entry.py").is_file();
-    has_r == has_python
-}
-
 pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) -> sqlx::Result<()> {
     if !jobs_dir.is_dir() {
         return Err(sqlx::Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            "FA_JOBS_DIR does not exist or is not a directory",
+            format!("{} does not exist or is not a directory", crate::FA_ENV),
         )));
     }
 
     // possible job in env
     let mut discovered = vec![];
-    let mut entries = tokio::fs::read_dir(jobs_dir)
-        .await
-        .map_err(sqlx::Error::Io)?;
-
-    while let Some(entry) = entries.next_entry().await.map_err(sqlx::Error::Io)? {
-        if !entry.file_type().await.map_err(sqlx::Error::Io)?.is_dir() {
+    let mut entries = tokio::fs::read_dir(jobs_dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if !entry.file_type().await?.is_dir() {
             continue;
         }
 
-        let path = tokio::fs::canonicalize(entry.path())
-            .await
-            .map_err(sqlx::Error::Io)?;
-
-        if has_entry_file(&path) {
+        let path = tokio::fs::canonicalize(entry.path()).await?;
+        if crate::invalid_entry_file(&path) {
             continue;
         }
 
@@ -281,44 +255,36 @@ pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) ->
         };
 
         let name = name.to_string();
-        let path = path.to_string_lossy().into_owned();
         let description = name.clone();
+        let path = path.to_string_lossy().into_owned();
         discovered.push((name, description, path));
     }
 
-    // conflict registered jobs
+    // duplicated registered jobs
     let mut tx = db.begin().await?;
     let existing: Vec<(i64, String, String, String)> =
         sqlx::query_as("SELECT id, name, path, registered FROM jobs")
             .fetch_all(&mut *tx)
             .await?;
 
-    let mut db_names: HashSet<String> = existing.iter().map(|x| x.1.clone()).collect();
-    let mut db_paths: HashSet<String> = existing.iter().map(|x| x.2.clone()).collect();
-
-    let existing_pairs: HashSet<(String, String)> = existing
+    let existing_pairs: HashSet<(&str, &str)> = existing
         .iter()
-        .map(|x| (x.1.clone(), x.2.clone()))
+        .map(|x| (x.1.as_str(), x.2.as_str()))
         .collect();
-    let discovered_pairs: HashSet<(String, String)> = discovered
+
+    let discovered_pairs: HashSet<(&str, &str)> = discovered
         .iter()
-        .map(|(name, _, path)| (name.clone(), path.clone()))
+        .map(|(name, _, path)| (name.as_str(), path.as_str()))
         .collect();
 
-    let new_candidates: HashSet<(String, String)> = discovered_pairs
-        .difference(&existing_pairs)
-        .cloned()
-        .collect();
+    let mut db_names: HashSet<&str> = existing.iter().map(|x| x.1.as_str()).collect();
+    let mut db_paths: HashSet<&str> = existing.iter().map(|x| x.2.as_str()).collect();
 
-    // refresh db
+    // refresh in_use in db table
     for (id, name, path, registered) in &existing {
         if registered == "auto" {
-            let in_use = discovered_pairs.contains(&(name.clone(), path.clone()));
-            sqlx::query(
-                "UPDATE jobs
-             SET in_use = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ? AND in_use != ?",
-            )
+            let in_use = discovered_pairs.contains(&(name, path));
+            sqlx::query("UPDATE jobs SET in_use = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND in_use != ?")
             .bind(in_use)
             .bind(id)
             .bind(in_use)
@@ -328,23 +294,18 @@ pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) ->
     }
 
     // register new jobs
-    for (name, description, path) in discovered {
-        if !new_candidates.contains(&(name.clone(), path.clone())) {
+    for (name, description, path) in &discovered {
+        if existing_pairs.contains(&(name, path)) {
             continue;
         }
-        if db_names.contains(&name) || db_paths.contains(&path) {
+        if db_names.contains(name.as_str()) || db_paths.contains(path.as_str()) {
             println!("Job '{name}' is already registered or conflicts");
             continue;
         }
-
-        sqlx::query(
-            "INSERT INTO jobs
-             (name, description, path, registered, in_use)
-             VALUES (?, ?, ?, 'auto', 1)",
-        )
-        .bind(&name)
-        .bind(&description)
-        .bind(&path)
+        sqlx::query("INSERT INTO jobs (name, description, path, registered, in_use) VALUES (?, ?, ?, 'auto', 1)")
+        .bind(name)
+        .bind(description)
+        .bind(path)
         .execute(&mut *tx)
         .await?;
 
