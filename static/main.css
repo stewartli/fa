@@ -602,11 +602,21 @@ footer {
   color: #fff;
   font-size: 13px;
   font-weight: 600;
+  cursor: pointer;
+  transition: opacity .2s, transform .2s;
 }
 
 #run-job-button:disabled {
   opacity: .55;
   cursor: not-allowed;
+}
+
+#run-job-button:hover {
+  opacity: .88;
+}
+
+#run-job-button:active {
+  transform: translateY(1px);
 }
 
 #run-status {
@@ -637,6 +647,16 @@ footer {
   background: var(--surface);
   color: var(--text);
   font-size: 13px;
+}
+
+#clear-log-button {
+  cursor: pointer;
+  transition: background .2s, border-color .2s;
+}
+
+#clear-log-button:hover {
+  background: var(--hover);
+  border-color: var(--accent);
 }
 
 .project-open-button {

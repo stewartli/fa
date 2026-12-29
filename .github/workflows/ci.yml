@@ -3,6 +3,7 @@ name: fa
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -13,7 +14,13 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target_name: linux-x86_64
+            bin: fa
+          - os: windows-latest
+            target_name: windows-x86_64
+            bin: fa.exe
 
     name: Build and test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -30,5 +37,59 @@ jobs:
           cargo check --all-targets
           cargo clippy --all-targets -- -D warnings
           cargo test --all-targets
+
       - name: Build release
         run: cargo build --release
+      - name: Show binary size
+        shell: bash
+        run: |
+          ls -lh "target/release/${{ matrix.bin }}"
+          echo "${{ matrix.bin }}: $(wc -c < "target/release/${{ matrix.bin }}") bytes"
+
+      # Packaging, upload and release run only for version tags (v*).
+      - name: Package binary
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME//\//-}"          
+          name="fa-${ver}-${{ matrix.target_name }}"
+          mkdir -p "dist/$name"
+          cp "target/release/${{ matrix.bin }}" "dist/$name/"
+          # migrations are embedded in the binary by sqlx::migrate!(); 
+          if [ -d static ]; then cp -R static "dist/$name/"; fi
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "$name.zip" "$name" > /dev/null
+            echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - name: Upload build artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: fa-${{ matrix.target_name }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fa-*
+          merge-multiple: true
+          path: dist
+      - name: Create release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

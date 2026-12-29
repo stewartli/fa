@@ -5,10 +5,6 @@ pub use server::start_server;
 
 use tokio::process::Command;
 
-// FIXME: impl AppErr{}
-#[allow(unused)]
-type AppResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
 #[allow(unused)]
 const WIN_CONSOLE: u32 = 0x08000000;
 
@@ -42,4 +38,8 @@ fn get_cmd(file: &std::path::Path) -> Command {
     }
 
     cmd
+}
+
+pub fn init_bash() {
+    print!("{}", include_str!("../fs.sh"));
 }

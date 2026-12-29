@@ -6,6 +6,7 @@
 FA_HOME/
 ├── fa.exe
 ├── fa.db
+├── static/
 ├── jobs/
 │   ├── mas/
 │   │   ├── entry.R
@@ -26,6 +27,7 @@ FA_HOME/
 
 ```
 FA_JOB_DIR=/home/stli/stproj/trypy/ cargo run serve
+command -v fa >/dev/null && eval "$(fa init bash)"
 
 
 ```
