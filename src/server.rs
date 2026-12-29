@@ -100,38 +100,39 @@ async fn register_job(
     Json(input): Json<job::NewJob>,
 ) -> impl IntoResponse {
     if let Err(e) = input.is_valid() {
-        return (StatusCode::BAD_REQUEST, e.to_string());
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        );
     }
 
     let job::NewJob {
         name,
         path,
         description,
-    } = input;
+    } = &input;
 
-    let id = job::put_job(&db, &name, &path, &description)
-        .await
-        .map_err(|e| match e {
-            x if x
+    let id = match job::put_job(&db, name, path, description).await {
+        Ok(x) => x,
+        Err(e) => {
+            return if e
                 .as_database_error()
-                .is_some_and(|y| y.is_unique_violation()) =>
+                .is_some_and(|y| y.is_unique_violation())
             {
                 (
                     StatusCode::CONFLICT,
-                    String::from("Job is already registered"),
+                    Json(serde_json::json!({"error": "Job is already registered"})),
                 )
-            }
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                String::from("Failed to register job"),
-            ),
-        })
-        .unwrap();
+            } else {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "Failed to register job"})),
+                )
+            };
+        }
+    };
 
-    (
-        StatusCode::CREATED,
-        serde_json::json!({"id": id}).to_string(),
-    )
+    (StatusCode::CREATED, Json(serde_json::json!({"id": id})))
 }
 
 fn now_ms() -> i64 {

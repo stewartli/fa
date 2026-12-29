@@ -1,38 +1,159 @@
-// 1. dom toggle
+// 1. functions
+// /static/pages/jobs.html, list_jobs, 
+async function loadJobs() {
+  const tbody = document.getElementById("jobs-table-body");
+  if (!tbody) return;
+  tbody.innerHTML = `<tr><td colspan="7">Loading jobs...</td></tr>`;
+
+  try {
+    const response = await fetch("/api/v1/job");
+    if (!response.ok) {
+      throw new Error("Unable to load jobs");
+    }
+
+    const jobs = await response.json();
+    if (jobs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7">No jobs registered.</td></tr>`;
+      return;
+    }
+
+    tbody.replaceChildren();
+    for (const job of jobs) {
+      const tr = document.createElement("tr");
+      const values = [
+        job.name,
+        job.description,
+        job.registered,
+        job.in_use ? "Yes" : "No",
+        job.created_at
+      ];
+
+      // Db column
+      for (const value of values) {
+        const td = document.createElement("td");
+        td.textContent = value ?? "";
+        tr.appendChild(td);
+      }
+
+      // Console column
+      const consoleTd = document.createElement("td");
+      const consoleButton = document.createElement("button");
+      consoleButton.type = "button";
+      consoleButton.textContent = "Open";
+      consoleButton.className = "project-open-button";
+      consoleButton.dataset.openProject = job.id;
+      consoleTd.appendChild(consoleButton);
+      tr.appendChild(consoleTd);
+
+      // Shiny column 
+      const dashboardTd = document.createElement("td");
+      const dashboardButton = document.createElement("button");
+      dashboardButton.type = "button";
+      dashboardButton.textContent = "Open";
+      dashboardButton.className = "project-open-button";
+      dashboardButton.addEventListener("click", () => openDashboard(job.id));
+      dashboardTd.appendChild(dashboardButton);
+      tr.appendChild(dashboardTd);
+
+      tbody.appendChild(tr);
+    }
+  } catch (error) {
+    tbody.innerHTML = `<tr><td colspan="7">Failed to load jobs.</td></tr>`;
+    console.error(error);
+    throw error;
+  }
+}
+
+async function loadPage(page) {
+  const response = await fetch(`/static/pages/${page}.html`);
+  if (!response.ok) {
+    throw new Error(`Unable to load ${page}`);
+  }
+  // html partial
+  const html = await response.text();
+  document.querySelector("#main-content").innerHTML = html;
+  if (page === "jobs") {
+    await loadJobs();
+  }
+}
+
+async function openProject(jobId) {
+    await loadPage("console");
+    // console.html is loaded dynamically
+    const runButton = document.getElementById("run-job-button");
+    const log = document.getElementById("job-log");
+    const status = document.getElementById("run-status");
+    runButton.dataset.jobId = jobId;
+    log.textContent = "Ready to run.";
+    status.textContent = "Ready";
+}
+
+// open_dashboard, 
+async function openDashboard(jobId) {
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+        alert("Please allow popups for FA.");
+        return;
+    }
+
+    try {
+        const response = await fetch(`/api/v1/job/${jobId}/dashboard`, {
+            method: "POST"
+        });
+        if (!response.ok) {
+            throw new Error(await response.text());
+        }
+
+        const result = await response.json();
+        tab.location.href = result.url;
+    } catch (error) {
+        tab.close();
+        alert(`Unable to open dashboard: ${error.message}`);
+    }
+}
+
+// 2. dom 
+// toggle  dashboard collapsed
 const dashboard = document.querySelector("#dashboard");
 const sidebarToggle = document.querySelector("#sidebarToggle");
+
+sidebarToggle.addEventListener("click", () => {
+  dashboard.classList.toggle("collapsed");
+});
+
+// toggle dark theme
 const themeToggle = document.querySelector("#themeToggle");
 const themeIcon = document.querySelector("#themeIcon");
 const mainContent = document.querySelector("#main-content");
 
-sidebarToggle.addEventListener("click", () => {
-    dashboard.classList.toggle("collapsed");
-});
+if (localStorage.getItem("theme") === "dark") {
+    document.body.classList.add("dark");
+    themeIcon.textContent = "☀️";
+    themeIcon.classList.add("moon");
+}
 
 themeToggle.addEventListener("click", () => {
     document.body.classList.toggle("dark");
     const dark = document.body.classList.contains("dark");
     themeIcon.textContent = dark ? "☀️" : "🌙";
     themeIcon.classList.toggle("moon", !dark);
+    localStorage.setItem("theme", dark ? "dark" : "light");
 });
 
-// 2. job form (/static/pages/jobs.html)
+// register-job-form, register_job, 
 document.addEventListener("submit", async (event) => {
   if (event.target.id !== "register-job-form") return;
   event.preventDefault();
 
-  const button = document.getElementById("register-job-button");
-  const message = document.getElementById("register-message");
-
-  const form = event.target;
-  const formData = new FormData(form);
-
+  const formData = new FormData(event.target);
   const job = {
     name: formData.get("name").trim(),
     description: formData.get("description").trim(),
     path: formData.get("path").trim()
   };
 
+  const button = document.getElementById("register-job-button");
+  const message = document.getElementById("register-message");
   button.disabled = true;
   message.textContent = "Registering job...";
 
@@ -52,10 +173,9 @@ document.addEventListener("submit", async (event) => {
 
     await loadJobs();
     message.textContent = "Job registered successfully.";
-    form.reset();
-    // form.elements.name.focus();
-    form.elements.namedItem("name").focus();
 
+    form.reset();
+    form.elements.namedItem("name").focus();
   } catch (error) {
     message.textContent = error.message;
   } finally {
@@ -63,99 +183,24 @@ document.addEventListener("submit", async (event) => {
   }
 });
 
-// 3. job table (from server)
-async function loadJobs() {
-  const tbody = document.getElementById("jobs-table-body");
-  if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="5">Loading jobs...</td></tr>`;
-
-  try {
-    const response = await fetch("/api/v1/job");
-    if (!response.ok) {
-      throw new Error("Unable to load jobs");
-    }
-
-    const jobs = await response.json();
-    if (jobs.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5">No jobs registered.</td></tr>`;
-      return;
-    }
-
-    tbody.replaceChildren();
-    for (const job of jobs) {
-      const tr = document.createElement("tr");
-      const values = [
-        job.name,
-        job.description,
-        job.registered,
-        job.in_use ? "Yes" : "No",
-        job.created_at
-      ];
-
-      for (const value of values) {
-        const td = document.createElement("td");
-        td.textContent = value ?? "";
-        tr.appendChild(td);
-      }
-
-      // Project column
-      const projectTd = document.createElement("td");
-      const projectButton = document.createElement("button");
-      projectButton.type = "button";
-      projectButton.textContent = "Open";
-      projectButton.dataset.openProject = job.id;
-      projectTd.appendChild(projectButton);
-      tr.appendChild(projectTd);
-
-      // shiny column 
-      const td = document.createElement("td");
-      const button = document.createElement("button");
-      button.textContent = "Open Dashboard";
-      button.addEventListener("click", () => openDashboard(job.id));
-      td.appendChild(button);
-      tr.appendChild(td);
-
-      tbody.appendChild(tr);
-    }
-  } catch (error) {
-    tbody.innerHTML = `<tr><td colspan="6">Failed to load jobs.</td></tr>`;
-    console.error(error);
-    throw error;
-  }
-}
-
+// console button,  
 document.addEventListener("click", (event) => {
   const refreshButton = event.target.closest("#refresh-jobs-button");
   if (refreshButton) {
     loadJobs();
     return;
   }
-
-  const projectButton = event.target.closest("[data-open-project]");
-  if (projectButton) {
-    openProject(projectButton.dataset.openProject);
+  // data and dataset attr
+  const consoleButton = event.target.closest("[data-open-project]");
+  if (consoleButton) {
+    openProject(consoleButton.dataset.openProject);
   }
 });
 
-// 4. sidebar link
-async function loadPage(page) {
-  const response = await fetch(`/static/pages/${page}.html`);
-  if (!response.ok) {
-    throw new Error(`Unable to load ${page}`);
-  }
-
-  const html = await response.text();
-  mainContent.innerHTML = html;
-
-  if (page === "jobs") {
-    await loadJobs();
-  }
-}
-
+// sidebar link
 document.addEventListener("click", async (event) => {
   const link = event.target.closest(".sidebar-link");
   if (!link) return;
-  // ignore links that don't have a partial page.
   const page = link.dataset.page;
   if (!page) {
     if (link.getAttribute("href") === "#") {
@@ -163,9 +208,9 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
-
+  // ignore links that don't have a partial page.
   event.preventDefault();
-  document.querySelector(".sidebar-link.active") ?.classList.remove("active");
+  document.querySelector(".sidebar-link.active")?.classList.remove("active");
   link.classList.add("active");
 
   try {
@@ -176,18 +221,8 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-// 5. SSE log 
-const runButton = document.getElementById("run-job-button");
-const log = document.getElementById("job-log");
-const status = document.getElementById("run-status");
+// 3. SSE log, run_job, stream_logs,  
 let currentEventSource = null;
-
-async function openProject(jobId) {
-    await loadPage("proj");
-    runButton.dataset.jobId = jobId;
-    log.textContent = "Ready to run.";
-    status.textContent = "Ready";
-}
 
 async function startJob(jobId) {
     if (currentEventSource) {
@@ -195,6 +230,9 @@ async function startJob(jobId) {
         currentEventSource = null;
     }
 
+    const runButton = document.getElementById("run-job-button");
+    const log = document.getElementById("job-log");
+    const status = document.getElementById("run-status");
     runButton.disabled = true;
     log.textContent = "";
     status.textContent = "Starting job...";
@@ -207,8 +245,8 @@ async function startJob(jobId) {
         if (!response.ok) {
             throw new Error(result.error || "Unable to start job");
         }
-        status.textContent = `Running (Run ID: ${result.run_id})`;
 
+        status.textContent = `Running (Run ID: ${result.run_id})`;
         currentEventSource = new EventSource( `/api/v1/runs/${result.run_id}/logs`);
         currentEventSource.onmessage = (event) => {
             log.textContent += event.data + "\n";
@@ -252,26 +290,3 @@ document.addEventListener("click", (event) => {
     }
 });
 
-// 6. shiny app 
-async function openDashboard(jobId) {
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) {
-        alert("Please allow popups for FA.");
-        return;
-    }
-
-    try {
-        const response = await fetch(`/api/v1/job/${jobId}/dashboard`, {
-            method: "POST"
-        });
-        if (!response.ok) {
-            throw new Error(await response.text());
-        }
-
-        const result = await response.json();
-        tab.location.href = result.url;
-    } catch (error) {
-        tab.close();
-        alert(`Unable to open dashboard: ${error.message}`);
-    }
-}

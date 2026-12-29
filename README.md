@@ -1,8 +1,10 @@
 ## Ca Analytics (fa)
 
-**env project dir**
+**Project folder structure**
 
+```
 FA_HOME/
+├── fa.exe
 ├── fa.db
 ├── jobs/
 │   ├── mas/
@@ -12,11 +14,20 @@ FA_HOME/
 │   │   ├── data/
 │   │   └── output/
 │   │       ├── 20260119001_report.html
-│   │       ├── 20260119001_log.log
 │   │       └── figures/
 └── logs/
+    ├── fa.log
+    └── runs/
+        ├── 101.log
+        ├── 102.log
+        └── 103.log
+```
 
-TODOs:
-1. frontend server side event, envetSource(),
-2. frontend html pages, form job submit, tag data-id, 
-3. 
+
+```
+FA_JOB_DIR=/home/stli/stproj/trypy/ cargo run serve
+
+
+```
+
+
