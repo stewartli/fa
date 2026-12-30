@@ -59,6 +59,7 @@ impl Job {
 
     pub async fn run(
         &self,
+        run_id: i64,
         tx: broadcast::Sender<String>,
         log_path: PathBuf,
     ) -> std::io::Result<std::process::ExitStatus> {
@@ -102,11 +103,10 @@ impl Job {
         });
 
         let status = child.wait().await?;
-        if status.success() {
-            match render_report(std::path::Path::new(&self.path)).await {
-                Ok(()) => {}
-                Err(e) => eprintln!("Report rendering failed: {e}"),
-            }
+        if status.success()
+            && let Err(e) = render_report(std::path::Path::new(&self.path), run_id).await
+        {
+            eprintln!("Quarto failed: {e}");
         }
 
         stdout_task.await.map_err(std::io::Error::other)??;
@@ -130,67 +130,33 @@ async fn write_log(
     Ok(())
 }
 
-async fn render_report(dir: &std::path::Path) -> std::io::Result<()> {
+async fn render_report(dir: &std::path::Path, run_id: i64) -> std::io::Result<()> {
     let report_name = "report.qmd";
     let report = dir.join(report_name);
     if !tokio::fs::try_exists(&report).await? {
         return Ok(());
     }
 
+    let output_dir = crate::reports_dir()?.join(run_id.to_string());
+    tokio::fs::create_dir_all(&output_dir).await?;
+
     let mut cmd = crate::get_cmd(&report);
     cmd.arg("render")
         .arg(report_name)
+        .arg("--output")
+        .arg("index.html")
+        .arg("--output-dir")
+        .arg(&output_dir)
         .current_dir(dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     let output = cmd.output().await?;
-    if !output.stdout.is_empty() {
-        print!("{}", String::from_utf8_lossy(&output.stdout));
-    }
-    if !output.stderr.is_empty() {
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
-    }
     if !output.status.success() {
-        return Err(std::io::Error::other(format!(
-            "Quarto rendering failed: {}",
-            output.status
-        )));
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
     }
-
     Ok(())
-}
-
-#[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
-#[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
-pub enum JobTriggerKind {
-    Scheduled,
-    Manual,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
-#[serde(rename_all = "lowercase")]
-#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
-pub enum JobStatusKind {
-    Queued,
-    Running,
-    Success,
-    Failed,
-    Cancelled,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
-pub struct JobRun {
-    pub id: i64,
-    pub job_id: i64,
-    pub trigger: JobTriggerKind,
-    pub status: JobStatusKind,
-    pub log_path: Option<String>,
-    pub started_at: Option<i64>,
-    pub finished_at: Option<i64>,
-    pub duration_ms: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -227,6 +193,62 @@ impl NewJob {
         }
         Ok(true)
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+pub enum JobTriggerKind {
+    Scheduled,
+    Manual,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+pub enum JobStatusKind {
+    Queued,
+    Running,
+    Success,
+    Failed,
+    Cancelled,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+pub struct JobRun {
+    pub id: i64,
+    pub job_id: i64,
+    pub trigger: JobTriggerKind,
+    pub status: JobStatusKind,
+    pub log_path: Option<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+pub struct JobRunStats {
+    total_jobs: i64,
+    jobs_in_use: i64,
+    runs_today: i64,
+    success_rate: f64,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+pub struct JobRunRecent {
+    id: i64,
+    job_id: i64,
+    name: String,
+    trigger: JobTriggerKind,
+    status: JobStatusKind,
+    started_at: Option<i64>,
+    duration_ms: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+pub struct JobRunHistory {
+    pub stats: JobRunStats,
+    pub recent_runs: Vec<JobRunRecent>,
 }
 
 pub async fn discover_jobs(db: &sqlx::SqlitePool, jobs_dir: &std::path::Path) -> sqlx::Result<()> {
@@ -398,4 +420,55 @@ pub async fn log_run(db: &sqlx::SqlitePool, run_id: i64) -> sqlx::Result<Option<
         .bind(run_id)
         .fetch_optional(db)
         .await
+}
+
+pub async fn stats_run(db: &sqlx::SqlitePool) -> sqlx::Result<JobRunStats> {
+    sqlx::query_as(
+        r#"
+        SELECT
+            (SELECT COUNT(*) FROM jobs) AS total_jobs,
+            (SELECT COUNT(*) FROM jobs WHERE in_use = 1) AS jobs_in_use,
+
+            (SELECT COUNT(*) FROM jobruns
+             WHERE started_at >=
+                 strftime('%s', 'now', 'localtime', 'start of day') * 1000
+            ) AS runs_today,
+
+            COALESCE((
+                SELECT ROUND( 100.0 * SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1)
+                FROM jobruns
+                WHERE started_at >= strftime('%s', 'now', 'localtime', 'start of day') * 1000 AND status IN ('success', 'failed')
+            ), 0.0) AS success_rate
+        "#,
+    )
+    .fetch_one(db)
+    .await
+}
+
+pub async fn recent_run(db: &sqlx::SqlitePool) -> sqlx::Result<Vec<JobRunRecent>> {
+    sqlx::query_as(
+        r#"
+        SELECT r.id, r.job_id, j.name, r."trigger" AS trigger, r.status, r.started_at, r.duration_ms
+        FROM jobruns r
+        JOIN jobs j ON j.id = r.job_id
+        ORDER BY r.id DESC LIMIT 10
+        "#,
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub async fn path_run(
+    db: &sqlx::SqlitePool,
+    run_id: i64,
+) -> sqlx::Result<Option<(String, String)>> {
+    sqlx::query_as(
+        r#"
+        SELECT j.path, r.status FROM jobruns r
+        JOIN jobs j ON j.id = r.job_id WHERE r.id = ?
+        "#,
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
 }

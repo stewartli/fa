@@ -12,7 +12,7 @@ use axum::{
     extract::{FromRef, Path, State},
     http::StatusCode,
     response::{
-        IntoResponse, Sse,
+        IntoResponse, Redirect, Sse,
         sse::{Event, KeepAlive},
     },
     routing::{get, post},
@@ -31,13 +31,12 @@ use crate::{db, job};
 pub async fn start_server() -> std::io::Result<()> {
     let db = db::init_db().await.map_err(std::io::Error::other)?;
 
-    let jobs_dir = std::env::var(crate::FA_ENV)
-        .map(PathBuf::from)
-        .map_err(std::io::Error::other)?;
-
-    job::discover_jobs(&db, &jobs_dir)
-        .await
-        .map_err(std::io::Error::other)?;
+    if let Ok(jobs_dir) = std::env::var(crate::FA_ENV) {
+        let jobs_dir = PathBuf::from(jobs_dir);
+        job::discover_jobs(&db, &jobs_dir)
+            .await
+            .map_err(std::io::Error::other)?;
+    }
 
     let app_state = AppState {
         db,
@@ -45,12 +44,15 @@ pub async fn start_server() -> std::io::Result<()> {
         dashboards: Arc::new(Mutex::new(HashMap::new())),
     };
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+    let listener = tokio::net::TcpListener::bind(crate::FA_ADDR).await?;
 
     let app = Router::new()
         .route("/health", get(async || "running ok"))
+        .route("/api/v1/history", get(get_history))
         .route("/api/v1/job", get(list_jobs).post(register_job))
         .route("/api/v1/job/{id}/run", post(run_job))
+        .route("/api/v1/report/{id}", get(get_report))
+        .nest_service("/reports", ServeDir::new("reports"))
         .route("/api/v1/job/{id}/dashboard", post(open_dashboard))
         .route("/api/v1/runs/{id}/logs", get(stream_logs))
         .route("/api/v1/runs/{id}/log", get(get_run_log))
@@ -84,6 +86,54 @@ pub struct AppState {
 impl FromRef<AppState> for sqlx::SqlitePool {
     fn from_ref(input: &AppState) -> Self {
         input.db.clone()
+    }
+}
+
+async fn get_history(
+    State(db): State<sqlx::SqlitePool>,
+) -> Result<Json<job::JobRunHistory>, StatusCode> {
+    let stats = job::stats_run(&db).await.map_err(|e| {
+        eprintln!("History (jobrun) stats error: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let recent_runs = job::recent_run(&db).await.map_err(|e| {
+        eprintln!("History (jobrun) recent error: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(job::JobRunHistory { stats, recent_runs }))
+}
+
+async fn get_report(
+    State(db): State<sqlx::SqlitePool>,
+    Path(run_id): Path<i64>,
+) -> Result<Redirect, StatusCode> {
+    match job::path_run(&db, run_id).await {
+        Ok(Some((_job_path, status))) => {
+            if status != "success" {
+                Err(StatusCode::CONFLICT)
+            } else {
+                let report_path = crate::reports_dir()
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                    .join(run_id.to_string())
+                    .join("index.html");
+
+                if !tokio::fs::try_exists(&report_path)
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                {
+                    return Err(StatusCode::NOT_FOUND);
+                }
+
+                Ok(Redirect::temporary(&format!(
+                    "/reports/{run_id}/index.html"
+                )))
+            }
+        }
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(x) => {
+            eprintln!("Report lookup error: {x}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
     }
 }
 
@@ -180,7 +230,7 @@ async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl
     tokio::spawn(async move {
         let started_at = now_ms();
         let _ = job::start_run(&db, run_id, started_at).await;
-        let res = njob.run(tx.clone(), path).await;
+        let res = njob.run(run_id, tx.clone(), path).await;
         let finished_at = now_ms();
 
         let (status, msg) = match res {

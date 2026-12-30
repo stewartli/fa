@@ -21,7 +21,6 @@ jobs:
           - os: windows-latest
             target_name: windows-x86_64
             bin: fa.exe
-
     name: Build and test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     steps:
@@ -37,7 +36,6 @@ jobs:
           cargo check --all-targets
           cargo clippy --all-targets -- -D warnings
           cargo test --all-targets
-
       - name: Build release
         run: cargo build --release
       - name: Show binary size
@@ -45,8 +43,10 @@ jobs:
         run: |
           ls -lh "target/release/${{ matrix.bin }}"
           echo "${{ matrix.bin }}: $(wc -c < "target/release/${{ matrix.bin }}") bytes"
-
-      # Packaging, upload and release run only for version tags (v*).
+          out="$("target/release/${{ matrix.bin }}" init bash)"
+          test -n "$out"
+          bash -n <<< "$out"
+      # package, upload, release only for ver tags (v*)
       - name: Package binary
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash

@@ -72,6 +72,7 @@ async function loadPage(page) {
   // html partial
   const html = await response.text();
   document.querySelector("#main-content").innerHTML = html;
+  // load data
   if (page === "jobs") {
     await loadJobs();
   }
@@ -109,6 +110,66 @@ async function openDashboard(jobId) {
     } catch (error) {
         tab.close();
         alert(`Unable to open dashboard: ${error.message}`);
+    }
+}
+
+// get_history, 
+async function loadHistory() {
+    const tbody = document.getElementById("recent-runs-body");
+    if (!tbody) return;
+    tbody.innerHTML = `<tr> <td colspan="6">Loading...</td> </tr>`;
+
+    try {
+        const response = await fetch("/api/v1/history");
+        if (!response.ok) {
+            throw new Error(`HTTP error: ${response.status}`);
+        }
+
+        const history = await response.json();
+        tbody.innerHTML = "";
+        if (!history.recent_runs || history.recent_runs.length === 0) {
+            tbody.innerHTML = `<tr> <td colspan="6">No job runs found.</td> </tr>`;
+            return;
+        }
+
+        for (const run of history.recent_runs) {
+            const tr = document.createElement("tr");
+            // Job name
+            const nameTd = document.createElement("td");
+            nameTd.textContent = run.name;
+            tr.appendChild(nameTd);
+            // Trigger
+            const triggerTd = document.createElement("td");
+            triggerTd.textContent = run.trigger;
+            tr.appendChild(triggerTd);
+            // Status
+            const statusTd = document.createElement("td");
+            statusTd.textContent = run.status;
+            statusTd.className = `status-${run.status}`;
+            tr.appendChild(statusTd);
+            // Started time
+            const startedTd = document.createElement("td");
+            startedTd.textContent = run.started_at ? new Date(run.started_at).toLocaleString() : "—";
+            tr.appendChild(startedTd);
+            // Duration
+            const durationTd = document.createElement("td");
+            durationTd.textContent = run.duration_ms == null ? "—" : `${(run.duration_ms / 1000).toFixed(2)} s`;
+            tr.appendChild(durationTd);
+            // Report
+            const reportTd = document.createElement("td");
+            const reportButton = document.createElement("button");
+            reportButton.type = "button";
+            reportButton.textContent = "Open";
+            reportButton.className = "project-open-button";
+            reportButton.dataset.openReport = run.id;
+            reportTd.appendChild(reportButton);
+            tr.appendChild(reportTd);
+            // finish tbody
+            tbody.appendChild(tr);
+        }
+    } catch (error) {
+        console.error("Failed to load job history:", error);
+        tbody.innerHTML = `<tr> <td colspan="6">Failed to load job history.</td> </tr>`;
     }
 }
 
@@ -219,6 +280,23 @@ document.addEventListener("click", async (event) => {
     console.error("Page loading failed:", error);
     mainContent.textContent = "Unable to load page.";
   }
+});
+
+document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-open-report]");
+    if (!button) return;
+    const runId = button.dataset.openReport;
+    window.open(`/api/v1/report/${runId}`, "_blank");
+});
+
+document.addEventListener("DOMContentLoaded", async () => {
+    await loadHistory();
+});
+
+document.addEventListener("click", (event) => {
+    if (event.target.closest("#refresh-history-button")) {
+        loadHistory();
+    }
 });
 
 // 3. SSE log, run_job, stream_logs,  

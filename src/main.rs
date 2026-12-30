@@ -21,7 +21,6 @@ fn main() {
                         .map(std::path::PathBuf::from)
                         .map(|d| (d, "last visited"))
                 });
-
             match res {
                 Some((name, src)) => println!("Watch job in {} ({src})", name.display()),
                 None => {

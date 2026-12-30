@@ -9,6 +9,7 @@ use tokio::process::Command;
 const WIN_CONSOLE: u32 = 0x08000000;
 
 const MAIN_FILES: [&str; 5] = ["entry.R", "entry.py", "report.qmd", "app.R", "app.py"];
+const FA_ADDR: &str = "127.0.0.1:8080";
 const FA_ENV: &str = "FA_JOB_DIR";
 
 fn invalid_entry_file(x: &std::path::Path) -> bool {
@@ -17,7 +18,8 @@ fn invalid_entry_file(x: &std::path::Path) -> bool {
     has_r == has_python
 }
 
-fn get_cmd(file: &std::path::Path) -> Command {
+fn get_cmd(file: impl AsRef<std::path::Path>) -> Command {
+    let file = file.as_ref();
     #[allow(unused_mut)]
     let mut cmd = if file.extension().is_some_and(|x| x == "qmd") {
         Command::new("quarto")
@@ -42,4 +44,10 @@ fn get_cmd(file: &std::path::Path) -> Command {
 
 pub fn init_bash() {
     print!("{}", include_str!("../fs.sh"));
+}
+
+pub fn reports_dir() -> std::io::Result<std::path::PathBuf> {
+    let res = std::env::current_dir()?.join("reports");
+    std::fs::create_dir_all(&res)?;
+    Ok(res)
 }

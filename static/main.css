@@ -322,6 +322,31 @@ main h1 {
   border-color: var(--accent);
 }
 
+.status-success {
+  color: #16a34a;
+  font-weight: 600;
+}
+
+.status-failed {
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.status-running {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.status-queued {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.status-cancelled {
+  color: var(--muted);
+  font-weight: 600;
+}
+
 /* Footer */
 footer {
   grid-area: footer;

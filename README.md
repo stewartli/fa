@@ -1,35 +1,50 @@
-## Ca Analytics (fa)
+## Ca Analytics
 
-**Project folder structure**
 
 ```
 FA_HOME/
 ├── fa.exe
-├── fa.db
 ├── static/
+├── reports/
+├── fa.db
 ├── jobs/
 │   ├── mas/
 │   │   ├── entry.R
-│   │   ├── report.qmd
 │   │   ├── app.R
+│   │   ├── report.qmd
+│   │   ├── script/
 │   │   ├── data/
 │   │   └── output/
-│   │       ├── 20260119001_report.html
+│   │       ├── sales.csv
 │   │       └── figures/
 └── logs/
     ├── fa.log
-    └── runs/
-        ├── 101.log
-        ├── 102.log
-        └── 103.log
+    ├── jobrun-102.log
+    └── jobrun-101.log
 ```
 
 
 ```
 FA_JOB_DIR=/home/stli/stproj/trypy/ cargo run serve
 command -v fa >/dev/null && eval "$(fa init bash)"
-
-
+fa serve
+fa watch
 ```
+
+
+*How to use*   
+1. `fa` + `static/` required to run.   
+2. `FA_JOB_DIR` will populate its sub directory containing `entry.R`  or `entry.py` to db.    
+2. Frontend Analytics page allows to manually register a job to db.    
+3. `entry.R` or `entry.py` exit status determines if `run_id` is successful.    
+3. `app.R or app.py` for each `job_id` spawn a process child.   
+3. `report.qmd` render `index.html` to `reports/` for each `run_id`.    
+
+
+*Appendix*   
+[fa: v4](https://github.com/stewartli/fa)       
+[fa: v3](https://github.com/stewartli/fa3)        
+[fa: v2](https://github.com/stewartli/fa2)       
+[fa: v1](https://github.com/stewartli/faudit)           
 
 
