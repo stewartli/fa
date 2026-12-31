@@ -103,14 +103,15 @@ impl Job {
         });
 
         let status = child.wait().await?;
+        stdout_task.await.map_err(std::io::Error::other)??;
+        stderr_task.await.map_err(std::io::Error::other)??;
+
         if status.success()
             && let Err(e) = render_report(std::path::Path::new(&self.path), run_id).await
         {
             eprintln!("Quarto failed: {e}");
         }
 
-        stdout_task.await.map_err(std::io::Error::other)??;
-        stderr_task.await.map_err(std::io::Error::other)??;
         Ok(status)
     }
 }
@@ -133,10 +134,12 @@ async fn write_log(
 async fn render_report(dir: &std::path::Path, run_id: i64) -> std::io::Result<()> {
     let report_name = "report.qmd";
     let report = dir.join(report_name);
+    // /c/Users/stewartli/stproj/findata/r2r/report.qmd
     if !tokio::fs::try_exists(&report).await? {
         return Ok(());
     }
 
+    // /c/Users/stewartli/stproj/findata/myfa/reports/1/index.html
     let output_dir = crate::reports_dir()?.join(run_id.to_string());
     tokio::fs::create_dir_all(&output_dir).await?;
 
@@ -409,7 +412,7 @@ pub async fn finish_run(
 }
 
 pub async fn status_run(db: &sqlx::SqlitePool, run_id: i64) -> sqlx::Result<Option<JobRun>> {
-    sqlx::query_as("SELECT status, log_path FROM jobruns WHERE id = ?")
+    sqlx::query_as("SELECT * FROM jobruns WHERE id = ?")
         .bind(run_id)
         .fetch_optional(db)
         .await

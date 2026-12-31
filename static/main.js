@@ -128,6 +128,17 @@ async function loadHistory() {
     }
 
     const history = await response.json();
+    const stats = history.stats;
+
+    if (stats) {
+      document.getElementById("total-jobs").textContent = stats.total_jobs ?? "—";
+      document.getElementById("jobs-in-use").textContent = stats.jobs_in_use ?? "—";
+      document.getElementById("runs-today").textContent = stats.runs_today ?? "—";
+      document.getElementById("success-rate").textContent = stats.success_rate == null ? "—" : `${stats.success_rate}%`;
+    } else {
+      console.error("History response does not contain stats:", history);
+    }
+
     if (!history.recent_runs || history.recent_runs.length === 0) {
       showRow(tbody, 6, "No job runs found.");
       return;
@@ -212,27 +223,33 @@ async function startJob(jobId) {
 
   try {
     const response = await fetch(`/api/v1/job/${jobId}/run`, { method: "POST", });
+    const result = await response.json();
     if (!response.ok) {
       throw new Error(result.error || "Unable to start job");
     }
 
-    const result = await response.json();
     status.textContent = `Running (Run ID: ${result.run_id})`;
-
     const source = new EventSource(`/api/v1/runs/${result.run_id}/logs`);
     currentEventSource = source;
 
+    // EventSource can report an error when the stream closes
+    let stream_close = false;
     source.onmessage = (event) => {
       log.textContent += event.data + "\n";
       log.scrollTop = log.scrollHeight;
     };
 
     source.addEventListener("done", (event) => {
+      stream_close = true;
       const labels = { success: "Success", cancelled: "Cancelled" };
       finish(labels[event.data] ?? "Failed");
     });
 
-    source.onerror = () => finish("Log connection interrupted.");
+    source.onerror = () => {
+      if (stream_close) return;
+      console.error("SSE connection error:", { readyState: source.readyState, runId: result.run_id });
+      finish("Log connection interrupted.");
+    }
   } catch (error) {
     finish(error.message);
   }

@@ -43,11 +43,11 @@ fa watch
 
 
 *To be decided*  
-[ ] `JobTriggerKind::Scheduled` and `JobStatusKind::Cancelled` in `job.rs` are not supported.   
-[ ] `tracing` logger is necesssary?   
-[ ] `fa.sh` exported env vars are not in use.    
-[ ] `install.sh` is on the way.   
-[ ] `examples/` is on the way.   
+- [x] `JobTriggerKind::Scheduled` and `JobStatusKind::Cancelled` in `job.rs` are not supported.   
+- [ ] `tracing` logger is necesssary?   
+- [ ] `fa.sh` exported env vars are not in use.    
+- [ ] `install.sh` is on the way.   
+- [ ] `examples/` is on the way.   
 
 
 *Appendix*   
