@@ -43,7 +43,7 @@ fn get_cmd(file: impl AsRef<std::path::Path>) -> Command {
 }
 
 pub fn init_bash() {
-    print!("{}", include_str!("../fs.sh"));
+    print!("{}", include_str!("../fa.sh"));
 }
 
 pub fn reports_dir() -> std::io::Result<std::path::PathBuf> {

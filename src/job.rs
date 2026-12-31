@@ -372,7 +372,7 @@ pub async fn put_run(db: &sqlx::SqlitePool, job_id: i64) -> sqlx::Result<(i64, S
     .fetch_one(db)
     .await?;
 
-    let log_path = format!("logs/jobrun-{run_id}.log");
+    let log_path = format!("logs/jobrun-{run_id:06}.log");
     sqlx::query("UPDATE jobruns SET log_path = ? WHERE id = ?")
         .bind(&log_path)
         .bind(run_id)

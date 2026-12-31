@@ -31,9 +31,8 @@ use crate::{db, job};
 pub async fn start_server() -> std::io::Result<()> {
     let db = db::init_db().await.map_err(std::io::Error::other)?;
 
-    if let Ok(jobs_dir) = std::env::var(crate::FA_ENV) {
-        let jobs_dir = PathBuf::from(jobs_dir);
-        job::discover_jobs(&db, &jobs_dir)
+    if let Some(x) = std::env::var_os(crate::FA_ENV).as_deref() {
+        job::discover_jobs(&db, std::path::Path::new(x))
             .await
             .map_err(std::io::Error::other)?;
     }
@@ -254,6 +253,15 @@ async fn run_job(State(state): State<AppState>, Path(job_id): Path<i64>) -> impl
     )
 }
 
+fn done_event(status: &job::JobStatusKind) -> Event {
+    let s = match status {
+        job::JobStatusKind::Success => "success",
+        job::JobStatusKind::Cancelled => "cancelled",
+        _ => "failed",
+    };
+    Event::default().event("done").data(s)
+}
+
 async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> impl IntoResponse {
     // tx.subscribe (running jobs) to avoid (job completed before axum sse connects browser)
     let rx = {
@@ -289,9 +297,10 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
             }
         };
 
-        let events = stream::iter(vec![Ok::<Event, Infallible>(
-            Event::default().data(contents),
-        )]);
+        let events = stream::iter([
+            Ok::<Event, Infallible>(Event::default().data(contents)),
+            Ok(done_event(&status)),
+        ]);
 
         return Sse::new(events).into_response();
     }
@@ -301,17 +310,33 @@ async fn stream_logs(State(state): State<AppState>, Path(run_id): Path<i64>) -> 
         return (StatusCode::NOT_FOUND, String::from("No active job stream")).into_response();
     };
 
-    let events = stream::unfold(rx, |mut r| async move {
-        match r.recv().await {
-            Ok(msg) => Some((Ok::<Event, Infallible>(Event::default().data(msg)), r)),
-            Err(broadcast::error::RecvError::Lagged(x)) => Some((
-                Ok(Event::default().comment(format!("Skipped {x} messages"))),
-                r,
-            )),
-            Err(broadcast::error::RecvError::Closed) => None,
+    let db = state.db.clone();
+    let events = stream::unfold(Some(rx), move |r| {
+        let db = db.clone();
+        async move {
+            let mut rx = r?;
+            // stream::unfold only ends when the closure returns None
+            match rx.recv().await {
+                Ok(msg) => Some((
+                    Ok::<Event, Infallible>(Event::default().data(msg)),
+                    Some(rx),
+                )),
+                Err(broadcast::error::RecvError::Lagged(x)) => Some((
+                    Ok(Event::default().comment(format!("Skipped {x} messages"))),
+                    Some(rx),
+                )),
+                Err(broadcast::error::RecvError::Closed) => {
+                    let ev = match job::status_run(&db, run_id).await {
+                        Ok(Some(x)) => done_event(&x.status),
+                        _ => Event::default().event("done").data("failed"),
+                    };
+                    Some((Ok(ev), None))
+                }
+            }
         }
     });
 
+    // use futures::StreamExt; // for .chain()
     Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response()

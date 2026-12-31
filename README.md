@@ -1,26 +1,27 @@
-## Ca Analytics
+## CA Analytics
 
 
 ```
 FA_HOME/
 ├── fa.exe
+├── fa.db
 ├── static/
 ├── reports/
-├── fa.db
+├── logs/
+│   ├── fa.log
+│   ├── jobrun-000102.log
+│   └── jobrun-000101.log
 ├── jobs/
-│   ├── mas/
-│   │   ├── entry.R
-│   │   ├── app.R
-│   │   ├── report.qmd
-│   │   ├── script/
-│   │   ├── data/
-│   │   └── output/
-│   │       ├── sales.csv
-│   │       └── figures/
-└── logs/
-    ├── fa.log
-    ├── jobrun-102.log
-    └── jobrun-101.log
+    ├── mas/
+    │   ├── entry.R
+    │   ├── app.R
+    │   ├── report.qmd
+    │   ├── script/
+    │   ├── data/
+    │   └── output/
+    │       ├── sales.csv
+    │       └── figures/
+    └── sgx/
 ```
 
 
@@ -39,6 +40,14 @@ fa watch
 3. `entry.R` or `entry.py` exit status determines if `run_id` is successful.    
 3. `app.R or app.py` for each `job_id` spawn a process child.   
 3. `report.qmd` render `index.html` to `reports/` for each `run_id`.    
+
+
+*To be decided*  
+[ ] `JobTriggerKind::Scheduled` and `JobStatusKind::Cancelled` in `job.rs` are not supported.   
+[ ] `tracing` logger is necesssary?   
+[ ] `fa.sh` exported env vars are not in use.    
+[ ] `install.sh` is on the way.   
+[ ] `examples/` is on the way.   
 
 
 *Appendix*   
