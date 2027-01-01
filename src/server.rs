@@ -63,7 +63,7 @@ pub async fn start_server() -> std::io::Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             tokio::signal::ctrl_c().await.unwrap();
-            println!("server shutdown now");
+            println!("Server shutdown now");
         })
         .await?;
 

@@ -122,7 +122,6 @@ async fn write_log(
     msg: &str,
 ) -> std::io::Result<()> {
     let mut file = log.lock().await;
-
     file.write_all(msg.as_bytes()).await?;
     file.write_all(b"\n").await?;
     file.flush().await?;
@@ -134,12 +133,10 @@ async fn write_log(
 async fn render_report(dir: &std::path::Path, run_id: i64) -> std::io::Result<()> {
     let report_name = "report.qmd";
     let report = dir.join(report_name);
-    // /c/Users/stewartli/stproj/findata/r2r/report.qmd
     if !tokio::fs::try_exists(&report).await? {
         return Ok(());
     }
 
-    // /c/Users/stewartli/stproj/findata/myfa/reports/1/index.html
     let output_dir = crate::reports_dir()?.join(run_id.to_string());
     tokio::fs::create_dir_all(&output_dir).await?;
 
