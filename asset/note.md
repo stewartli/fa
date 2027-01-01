@@ -37,12 +37,3 @@ Remove-Item Env:MY_VAR
 ```
 
 
-3. 
-
-```bash
-
-arg2
-
-```
-
-
